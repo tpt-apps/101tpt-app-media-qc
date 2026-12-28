@@ -9,7 +9,7 @@ authors.workspace = true
 repository.workspace = true
 readme = "README.md"
 keywords = ["media", "qc", "rules", "broadcast", "loudness"]
-categories = ["multimedia", "multimedia::video"]
+categories = ["multimedia", "multimedia::video", "multimedia::audio"]
 
 [lints]
 workspace = true

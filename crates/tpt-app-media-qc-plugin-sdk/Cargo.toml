@@ -8,7 +8,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["media", "qc", "plugin", "sdk"]
+keywords = ["media", "qc", "plugin", "sdk", "json"]
 categories = ["multimedia", "development-tools"]
 
 [lints]
