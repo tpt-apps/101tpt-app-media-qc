@@ -9,7 +9,21 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 
 ### Added
 
-- Initial changelog: asset/stream types, `Inspection` measurement model
-  (container, video, audio, HDR, subtitles), findings/evidence, severity and
-  verdicts, rational timecode arithmetic, immutable report structure with the
-  five integrity fields.
+- Initial model: `Asset`, `Stream`, `StreamKind`, `FieldOrder` and content
+  fingerprints; `QcFinding`, `RuleId`, `TimeRange` and `FrameRange`; `Evidence`
+  payloads; `Severity` and `VerdictDecision`; rational timecode arithmetic
+  (`Rational`, `TimeBase`, `Timecode`, `FrameRate`); the immutable `Report` with
+  the five integrity fields.
+- `Inspection` measurement blocks for container, video, audio and subtitle
+  streams.
+- HDR and colorimetry signalling (`HdrMetadata`, `MasteringDisplay`,
+  `DynamicRange`): transfer, primaries, matrix, range, ST 2086 mastering
+  display, MaxCLL/MaxFALL and Dolby Vision presence.
+- Video perceptual statistics (`PerceptualStats`) for blockiness, blur and noise.
+- Dead-pixel statistics (`DeadPixelStats`, `DeadPixelCluster`, `DeadPixelKind`).
+- Photosensitivity measurements (`FlashMeasurements`, general and red flash
+  channels).
+- Subtitle cue measurements (`SubtitleMeasurements`).
+- Optional voice measurements (`VoiceMeasurements`, `SpeakerTurn`) and
+  transcript measurements (`TranscriptMeasurements`).
+- `Value`, the generic typed value used by custom thresholds and plugin payloads.

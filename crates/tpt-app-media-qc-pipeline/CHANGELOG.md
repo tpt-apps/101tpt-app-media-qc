@@ -9,6 +9,16 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 
 ### Added
 
-- Initial changelog: `Inspector` boundary, `QcEngine`, finding aggregation
-  (`QcRun`, `RuleStatus`), verdict policy, bounded scheduler, and file-to-file
-  delivery comparison.
+- `Inspector` boundary with metadata and decode passes, `InspectionLevel`,
+  `NoopInspector` and the `arc` helper.
+- `QcEngine` with `check_metadata_only`, `check` and `with_extra_rules`.
+- `QcRun`, `RuleStatus`, `run_rules` and `aggregate` for finding normalisation,
+  per-rule status and status counts.
+- `VerdictPolicy` and `VerdictResolution` for fail-on severity mapping and QC
+  verdict resolution.
+- Bounded `Scheduler`, `run_jobs` and `Job`, with cost-class concurrency for
+  metadata and decode-based work.
+- `compare` module for file-to-file delivery comparison with tolerances and
+  minor and major significance, used by the CLI `compare` command.
+- Per-job failure isolation: a corrupt asset fails its own job without ending
+  the batch.
