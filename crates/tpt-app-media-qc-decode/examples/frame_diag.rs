@@ -45,7 +45,10 @@ fn main() {
     if bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) {
         let d = MkvDemuxer::new(bytes).unwrap();
         for t in d.tracks() {
-            println!("mkv track {} codec {} type {:?}", t.track_number, t.codec_id, t.track_type);
+            println!(
+                "mkv track {} codec {} type {:?}",
+                t.track_number, t.codec_id, t.track_type
+            );
             if t.codec_id == "V_AV1" {
                 stream = t.track_number as u32;
             }
@@ -54,7 +57,12 @@ fn main() {
     } else {
         let d = Mp4Demuxer::new(bytes).unwrap();
         for (i, t) in d.tracks().iter().enumerate() {
-            println!("mp4 track {i} id {} codec {:?} samples {}", t.track_id, t.codec, t.sample_count());
+            println!(
+                "mp4 track {i} id {} codec {:?} samples {}",
+                t.track_id,
+                t.codec,
+                t.sample_count()
+            );
             if t.codec == Some(CodecId::Av1) {
                 stream = i as u32;
             }
@@ -72,8 +80,15 @@ fn main() {
         let obus = obu_types(&p.data);
         match decoder.decode(&p) {
             Ok(Some(f)) => {
-                let sum: u64 = f.data.iter().take(f.width as usize * f.height as usize).map(|b| u64::from(*b)).sum();
-                let hash = f.data.iter().fold(0xcbf29ce484222325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100000001b3));
+                let sum: u64 = f
+                    .data
+                    .iter()
+                    .take(f.width as usize * f.height as usize)
+                    .map(|b| u64::from(*b))
+                    .sum();
+                let hash = f.data.iter().fold(0xcbf29ce484222325u64, |h, b| {
+                    (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+                });
                 println!(
                     "pkt {n:3} len {:6} key {} obus {:?} -> frame {}x{} {:?} meanY {:.1} hash {hash:016x} {}",
                     p.data.len(), p.is_key_frame, obus, f.width, f.height, f.pixel_format,
@@ -82,13 +97,24 @@ fn main() {
                 );
                 prev = Some(hash);
             }
-            Ok(None) => println!("pkt {n:3} len {:6} obus {:?} -> no frame", p.data.len(), obus),
-            Err(e) => println!("pkt {n:3} len {:6} obus {:?} -> ERROR {e}", p.data.len(), obus),
+            Ok(None) => println!(
+                "pkt {n:3} len {:6} obus {:?} -> no frame",
+                p.data.len(),
+                obus
+            ),
+            Err(e) => println!(
+                "pkt {n:3} len {:6} obus {:?} -> ERROR {e}",
+                p.data.len(),
+                obus
+            ),
         }
         n += 1;
         if n >= 8 {
             break;
         }
     }
-    println!("sequence header known: {}", decoder.sequence_header().is_some());
+    println!(
+        "sequence header known: {}",
+        decoder.sequence_header().is_some()
+    );
 }
