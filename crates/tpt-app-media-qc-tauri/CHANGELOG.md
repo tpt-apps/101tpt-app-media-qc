@@ -9,7 +9,18 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 
 ### Added
 
-- Initial changelog: Tauri 2 shell (`tpt-media-qc-desktop`); dashboard,
-  import (file/folder/drag-and-drop), bounded queue controls, asset
-  inspection, finding/timeline views, report export; six bundled delivery
-  profiles; optional loopback-only local API.
+- Tauri 2 desktop shell (`tpt-media-qc-desktop`) sharing the CLI's inspection
+  and QC engine.
+- Dashboard, file, folder and drag-and-drop import, bounded job queue controls
+  (pause, resume, cancel, retry, report), asset inspector, finding evidence and
+  timeline markers.
+- Report export to JSON, HTML, PDF and CSV, with the same templates as the CLI.
+- Ten bundled delivery profiles, compiled in with `include_str!`: generic,
+  EBU R128, ATSC A/85, BT.1702 (576i SDTV), UK HD file delivery, VOD, HDR10,
+  premium OTT, online video upload and podcast voice. Custom YAML profiles can
+  be loaded from disk.
+- Frontend commands: `list_profiles`, `scan_asset`, `expand_media_paths`,
+  `export_report` and `open_path`.
+- Optional loopback-only local API (`TPT_MEDIA_QC_API=1`), disabled by default,
+  with health, profile, job and result endpoints and cooperative cancellation.
+- Tag-triggered unsigned release workflow for Windows, macOS and Linux bundles.
