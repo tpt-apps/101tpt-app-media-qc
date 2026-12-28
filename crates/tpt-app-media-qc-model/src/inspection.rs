@@ -469,7 +469,7 @@ impl VoiceMeasurements {
     /// Share of the analysed audio that contains speech, `0.0..=1.0`.
     pub fn speech_ratio(&self) -> Option<f64> {
         (self.speech_analysed && self.analysed_ms > 0)
-            .then(|| self.speech_ms as f64 / self.analysed_ms as f64)
+            .then_some(self.speech_ms as f64 / self.analysed_ms as f64)
     }
 }
 

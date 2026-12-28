@@ -76,7 +76,22 @@ fn u32be(b: &[u8]) -> u32 {
 fn bitrate_from(size: u64, duration_ms: Option<u64>) -> Option<u64> {
     duration_ms
         .filter(|d| *d > 0)
-        .map(|d| (size as u128 * 8 * 1000 / d as u128) as u64)
+        .map(|d| saturating_u64(size as u128 * 8 * 1000 / d as u128))
+}
+
+/// Converts a `u128` to `u64`, saturating instead of truncating.
+fn saturating_u64(v: u128) -> u64 {
+    u64::try_from(v).unwrap_or(u64::MAX)
+}
+
+/// Milliseconds for `samples` at `rate` Hz, computed in `u128` so that large
+/// (possibly hostile) sample counts saturate rather than overflow or wrap.
+/// Returns 0 when `rate` is zero.
+fn ms_from_samples(samples: u64, rate: u64) -> u64 {
+    if rate == 0 {
+        return 0;
+    }
+    saturating_u64(u128::from(samples) * 1000 / u128::from(rate))
 }
 
 // ---------------------------------------------------------------------------
@@ -448,7 +463,7 @@ pub fn probe_ogg<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer>
             ));
         }
         // Opus always plays at 48 kHz; the header rate is informational.
-        let duration_ms = granule.map(|g| ((g - pre_skip).max(0) as u64) * 1000 / 48_000);
+        let duration_ms = granule.map(|g| ms_from_samples((g - pre_skip).max(0) as u64, 48_000));
         let mut out = ProbedContainer::new("ogg");
         out.duration_ms = duration_ms;
         out.timecode_present = Some(false);
@@ -473,7 +488,7 @@ pub fn probe_ogg<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer>
                 "Vorbis header has zero channels or rate",
             ));
         }
-        let duration_ms = granule.map(|g| (g.max(0) as u64) * 1000 / rate);
+        let duration_ms = granule.map(|g| ms_from_samples(g.max(0) as u64, rate));
         let bitrate = (nominal > 0)
             .then_some(nominal as u64)
             .or_else(|| bitrate_from(len, duration_ms));
@@ -662,6 +677,23 @@ mod tests {
         let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
         assert_eq!(c.streams[0].stream.codec.as_deref(), Some("opus"));
         assert_eq!(c.duration_ms, Some(2000));
+    }
+
+    #[test]
+    fn ogg_huge_granule_saturates_instead_of_overflowing() {
+        // Fuzzer regression: a granule near i64::MAX used to overflow `* 1000`.
+        let mut head = b"OpusHead".to_vec();
+        head.push(1);
+        head.push(2);
+        head.extend(312u16.to_le_bytes());
+        head.extend(48_000u32.to_le_bytes());
+        head.extend(0i16.to_le_bytes());
+        head.push(0);
+        let mut v = ogg_page(&head, 0, true);
+        v.extend(ogg_page(b"payload", i64::MAX, false));
+        let len = v.len() as u64;
+        let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
+        assert!(c.duration_ms.is_some());
     }
 
     #[test]
