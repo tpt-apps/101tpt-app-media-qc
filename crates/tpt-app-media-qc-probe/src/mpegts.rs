@@ -153,6 +153,8 @@ struct Es {
     language: Option<String>,
     opus_channels: Option<u64>,
     class: Class,
+    /// No registration descriptor (tag 0x05) on this stream.
+    registration_absent: bool,
 }
 
 #[derive(Default)]
@@ -180,9 +182,15 @@ struct Av1Info {
     cicp: Cicp,
 }
 
+/// Opening OBU of every AV1 temporal unit: temporal delimiter with a zero size field.
+const AV1_TEMPORAL_DELIMITER: [u8; 2] = [0x12, 0x00];
+
 #[derive(Default)]
 struct EsTrack {
     is_av1: bool,
+    /// Private PES (`stream_type` 0x06) without a registration descriptor: it is
+    /// AV1 only if its payload parses as AV1, so only temporal-unit starts are tried.
+    candidate: bool,
     bytes: u64,
     pts: TsTrack,
     cur_pes: Vec<u8>,
@@ -195,7 +203,9 @@ impl EsTrack {
     fn flush_pes(&mut self) {
         if self.collecting && self.av1.is_none() && self.pes_tried < MAX_SEQ_PES {
             self.pes_tried += 1;
-            self.av1 = parse_av1(&self.cur_pes);
+            if !self.candidate || self.cur_pes.starts_with(&AV1_TEMPORAL_DELIMITER) {
+                self.av1 = parse_av1(&self.cur_pes);
+            }
         }
         self.cur_pes.clear();
         self.collecting = false;
@@ -437,6 +447,7 @@ fn handle_pmt(st: &mut State, program: u16, s: &[u8], end: usize) -> Result<()> 
             d = body_end;
         }
         i = info_end;
+        let registration_absent = registration.is_none();
         let class = codec::classify_ts(stream_type, registration, &tags);
         found.push((
             pid,
@@ -446,6 +457,7 @@ fn handle_pmt(st: &mut State, program: u16, s: &[u8], end: usize) -> Result<()> 
                 language,
                 opus_channels,
                 class,
+                registration_absent,
             },
         ));
     }
@@ -468,6 +480,18 @@ fn handle_pmt(st: &mut State, program: u16, s: &[u8], end: usize) -> Result<()> 
                     },
                 );
             }
+        } else if es.stream_type == 0x06
+            && es.registration_absent
+            && matches!(es.class, Class::Passive { kind: StreamKind::Data, .. })
+        {
+            st.tracks.insert(
+                pid,
+                EsTrack {
+                    is_av1: true,
+                    candidate: true,
+                    ..Default::default()
+                },
+            );
         }
         st.es.insert(pid, es);
     }
@@ -677,6 +701,24 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
     for t in st.tracks.values_mut() {
         t.flush_pes();
     }
+    // Registration-less private streams that carry a parseable AV1 sequence header
+    // are AV1 video. Muxers do this; the stream is still reported with its PID so the
+    // missing descriptor is visible in the diagnostics.
+    let mut promoted: Vec<u16> = st
+        .tracks
+        .iter()
+        .filter(|(_, t)| t.candidate && t.av1.is_some())
+        .map(|(pid, _)| *pid)
+        .collect();
+    promoted.sort_unstable();
+    for pid in &promoted {
+        if let Some(es) = st.es.get_mut(pid) {
+            es.class = Class::Supported {
+                codec: "av1",
+                kind: StreamKind::Video,
+            };
+        }
+    }
 
     let mut out = ProbedContainer::new("mpegts");
     out.timecode_present = None;
@@ -687,6 +729,10 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
     d.insert("ts_transport_errors".into(), st.transport_errors.into());
     d.insert("ts_psi_crc_errors".into(), st.crc_errors.into());
     d.insert("programs".into(), st.pmt_done.len().into());
+    d.insert(
+        "ts_av1_without_registration".into(),
+        promoted.len().into(),
+    );
     if truncated {
         d.insert("scan_truncated".into(), true.into());
     }
@@ -1306,6 +1352,50 @@ mod tests {
             let e = run(&ts.out).unwrap_err().to_string();
             assert!(e.contains("royalty-free"), "{e}");
         }
+    }
+
+    #[test]
+    fn av1_without_registration_descriptor_is_detected_from_payload() {
+        // stream_type 0x06 and no AV01 descriptor: some muxers write AV1 like this.
+        let mut ts = Ts::default();
+        ts.headers(&[EsSpec {
+            pid: 0x100,
+            stream_type: 0x06,
+            descriptors: Vec::new(),
+        }]);
+        for i in 0..10u64 {
+            let payload = if i == 0 {
+                av1_access_unit(false)
+            } else {
+                vec![0x12, 0x00]
+            };
+            ts.pes(0x100, i * 3600, &payload);
+        }
+        let c = run(&ts.out).unwrap();
+        assert_eq!(c.validity, ContainerValidity::Ok);
+        let v = &c.streams[0].stream;
+        assert_eq!(v.codec.as_deref(), Some("av1"));
+        assert_eq!(v.kind, StreamKind::Video);
+        assert_eq!(v.width, Some(1920));
+        assert_eq!(c.diagnostics["ts_av1_without_registration"], 1);
+    }
+
+    #[test]
+    fn unregistered_private_data_is_not_mistaken_for_av1() {
+        let mut ts = Ts::default();
+        ts.headers(&[EsSpec {
+            pid: 0x100,
+            stream_type: 0x06,
+            descriptors: Vec::new(),
+        }]);
+        for i in 0..10u64 {
+            ts.pes(0x100, i * 3600, &[0xDE, 0xAD, 0xBE, 0xEF, 0x12, 0x00, 0x0A, 0x01]);
+        }
+        let c = run(&ts.out).unwrap();
+        let p = &c.streams[0].stream;
+        assert_eq!(p.kind, StreamKind::Data);
+        assert_eq!(p.codec.as_deref(), Some("stream_type_0x06"));
+        assert_eq!(c.diagnostics["ts_av1_without_registration"], 0);
     }
 
     #[test]
