@@ -411,6 +411,13 @@ function bindEvents() {
   $("#clearCompleted").addEventListener("click", () => { state.jobs = state.jobs.filter((job) => !terminal.has(job.status)); render(); });
 
   document.addEventListener("click", async (event) => {
+    const external = event.target.closest("a[data-external]");
+    if (external) {
+      event.preventDefault();
+      if (invoke) await invoke("open_url", { url: external.href }).catch((error) => toast(String(error), "warn"));
+      else window.open(external.href, "_blank", "noopener");
+      return;
+    }
     const action = event.target.closest("[data-action]");
     if (action) {
       const id = Number(action.dataset.id);

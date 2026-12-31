@@ -39,6 +39,9 @@ button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px s
 .nav-item:hover { color: var(--text); background: var(--surface); }
 .nav-item.active { border-color: rgba(98,214,199,.2); background: linear-gradient(90deg, rgba(98,214,199,.12), rgba(98,214,199,.035)); color: var(--text); }
 .nav-item.active span { color: var(--accent); }
+.app-links { margin-top: 18px; padding: 0 8px; }
+.app-links a { color: var(--text); font-size: 12px; text-decoration: none; padding: 6px 0; }
+.app-links a:hover { color: var(--accent); text-decoration: underline; }
 .sidebar-foot { margin-top: auto; padding: 16px 10px 0; border-top: 1px solid var(--line-soft); }
 .sidebar-foot p { margin: 12px 0 16px; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .sidebar-foot small { color: #536274; font: 10px/1 ui-monospace, monospace; }

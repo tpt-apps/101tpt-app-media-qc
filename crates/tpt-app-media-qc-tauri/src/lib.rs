@@ -267,6 +267,21 @@ fn open_path(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|error| format!("could not open '{}': {error}", target.display()))
 }
 
+/// The only URL the sidebar link may open: the TPT Apps repositories page.
+fn is_tpt_apps_url(url: &str) -> bool {
+    url == "https://github.com/orgs/tpt-apps/repositories"
+}
+
+#[tauri::command]
+fn open_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !is_tpt_apps_url(&url) {
+        return Err(format!("refused to open '{url}': not a TPT Apps GitHub page"));
+    }
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|error| format!("could not open '{url}': {error}"))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let _api_server = match local_api::LocalApi::from_env() {
@@ -292,7 +307,8 @@ pub fn run() {
             scan_asset,
             expand_media_paths,
             export_report,
-            open_path
+            open_path,
+            open_url
         ])
         .run(tauri::generate_context!())
         .expect("error while running TPT Media QC desktop application");
@@ -301,6 +317,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_url_only_accepts_the_tpt_apps_page() {
+        assert!(is_tpt_apps_url("https://github.com/orgs/tpt-apps/repositories"));
+        assert!(!is_tpt_apps_url("https://github.com/tpt-apps/101tpt-app-media-qc"));
+        assert!(!is_tpt_apps_url("https://github.com/someone-else/repo"));
+        assert!(!is_tpt_apps_url("file:///C:/Windows/System32/calc.exe"));
+    }
 
     #[test]
     fn bundled_profiles_are_valid() {
