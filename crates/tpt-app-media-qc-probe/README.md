@@ -42,6 +42,13 @@ notes.
 Classification happens per track through the `codec` module before the reader
 looks inside a track, so a refused track is never parsed.
 
+Truncation is also found without decoding. FLAC files are checked against their
+SEEKTABLE (every point must lie inside the file and start a frame whose header
+CRC-8 is valid). Ogg files are checked page by page (cut-short pages, lost sync,
+skipped page sequence numbers, and streams that never reach end-of-stream).
+Fragmented MP4 is checked for truncated `moof` fragments. Each case yields
+`Corrupt`, not an error.
+
 ## Usage
 
 ```rust
@@ -106,9 +113,8 @@ and `mpegts` modules.
 
 ## Known gaps
 
-- Fragmented MP4 (`moof`, CMAF/DASH segments) is not read yet. Fields that
-  depend on sample tables are left unmeasured, so the affected rules report
-  `Inconclusive`.
+- Fragmented MP4 sample data (`mdat`) is never read. Timing, bitrate, duration
+  and gaps come from `moof` headers. Decoding fragments depends on the demuxer.
 - `ctts` composition offsets and edit lists are not read yet.
 
 ## Related crates

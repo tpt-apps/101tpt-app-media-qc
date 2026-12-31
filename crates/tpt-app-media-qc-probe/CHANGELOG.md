@@ -24,6 +24,17 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 - Damaged files in supported containers are reported as `Corrupt` container
   validity rather than as errors.
 - `dump` example that prints the full `Inspection` for a file as JSON.
+- Fragmented MP4 (CMAF/DASH) timing from `moof`/`traf`/`tfhd`/`tfdt`/`trun`
+  headers: frame rate, bitrate, duration and timeline gaps for tracks whose
+  `moov` sample tables are empty. `mdat` payloads are skipped, oversized `moof`
+  boxes are not loaded, and a truncated fragment is `Corrupt`.
+- AV1 in MPEG-TS without a registration descriptor (stream type `0x06`): the
+  stream is AV1 only when its payload opens with a temporal delimiter and parses
+  as AV1. Other private data stays unsupported.
+- FLAC truncation checks: SEEKTABLE points must lie inside the file and start a
+  frame with a valid CRC-8 header. Ogg truncation checks walk page headers for
+  cut-short pages, lost sync, skipped page sequence numbers and a missing
+  end-of-stream page.
 
 ### Changed
 
@@ -35,4 +46,6 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 
 ### Known gaps
 
-- Fragmented MP4 (`moof`) and `ctts`/edit lists are not read yet.
+- `ctts` composition offsets and edit lists are not read yet.
+- Fragmented MP4 sample data is not read, so fragment decoding depends on the
+  demuxer.
