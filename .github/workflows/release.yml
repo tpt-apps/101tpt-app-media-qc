@@ -94,6 +94,18 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Generate and verify SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          find . -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+          # Verify the manifest against the files we just hashed before publishing it.
+          sha256sum -c --quiet SHA256SUMS.txt
+          echo "Wrote $(wc -l < SHA256SUMS.txt) checksums:"
+          cat SHA256SUMS.txt
+
       - name: Attach bundles to a draft release
         uses: softprops/action-gh-release@v2
         with:
@@ -104,6 +116,8 @@ jobs:
           fail_on_unmatched_files: true
           body: |
             Unsigned TPT Media QC bundles built from the tagged source.
+
+            Verify downloads against `SHA256SUMS.txt` (`sha256sum -c SHA256SUMS.txt`).
 
             These artifacts are a packaging baseline, not a signed commercial
             release. Windows code signing, macOS notarization, private-beta
