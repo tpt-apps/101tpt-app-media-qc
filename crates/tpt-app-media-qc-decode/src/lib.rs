@@ -156,11 +156,11 @@ fn choose(
     }
 }
 
-fn is_mkv(bytes: &[u8]) -> bool {
+pub(crate) fn is_mkv(bytes: &[u8]) -> bool {
     bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
 }
 
-fn is_iso_bmff(bytes: &[u8]) -> bool {
+pub(crate) fn is_iso_bmff(bytes: &[u8]) -> bool {
     bytes.get(4..8).is_some_and(|tag| {
         matches!(
             tag,
@@ -172,7 +172,7 @@ fn is_iso_bmff(bytes: &[u8]) -> bool {
 /// MPEG-TS is a raw transport stream: fixed 188-byte packets each starting with
 /// the `0x47` sync byte. Check the first two packets so an incidental leading
 /// `0x47` in some other container does not claim the file.
-fn is_mpeg_ts(bytes: &[u8]) -> bool {
+pub(crate) fn is_mpeg_ts(bytes: &[u8]) -> bool {
     const TS_PACKET_LEN: usize = 188;
     const SYNC_BYTE: u8 = 0x47;
     bytes.len() >= TS_PACKET_LEN * 2 && bytes[0] == SYNC_BYTE && bytes[TS_PACKET_LEN] == SYNC_BYTE

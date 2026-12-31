@@ -24,6 +24,7 @@ tpt-av-cadence-core.workspace = true
 tpt-av-cadence-wav.workspace = true
 tpt-av-cadence-aiff.workspace = true
 tpt-av-cadence-flac.workspace = true
+tpt-av-cadence-opus.workspace = true
 tpt-kinetix-core.workspace = true
 tpt-kinetix-demux.workspace = true
 tpt-kinetix-av1.workspace = true

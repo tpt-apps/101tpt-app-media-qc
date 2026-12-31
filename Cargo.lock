@@ -4981,6 +4981,7 @@ dependencies = [
  "tpt-av-cadence-aiff",
  "tpt-av-cadence-core",
  "tpt-av-cadence-flac",
+ "tpt-av-cadence-opus",
  "tpt-av-cadence-wav",
  "tpt-av-voice-diarize",
  "tpt-av-voice-utils",
@@ -5173,6 +5174,25 @@ source = "git+https://github.com/tpt-solutions/tpt-cadence?rev=52a64617e7cc4dc89
 dependencies = [
  "log",
  "tpt-av-cadence-core",
+]
+
+[[package]]
+name = "tpt-av-cadence-ogg"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-cadence?rev=52a64617e7cc4dc89a5c4d514dea93ef7b0a913f#52a64617e7cc4dc89a5c4d514dea93ef7b0a913f"
+dependencies = [
+ "log",
+ "tpt-av-cadence-core",
+]
+
+[[package]]
+name = "tpt-av-cadence-opus"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-cadence?rev=52a64617e7cc4dc89a5c4d514dea93ef7b0a913f#52a64617e7cc4dc89a5c4d514dea93ef7b0a913f"
+dependencies = [
+ "log",
+ "tpt-av-cadence-core",
+ "tpt-av-cadence-ogg",
 ]
 
 [[package]]
