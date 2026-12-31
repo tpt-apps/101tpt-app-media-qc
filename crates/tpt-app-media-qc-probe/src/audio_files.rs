@@ -1,8 +1,10 @@
 //! Standalone audio files: WAV, AIFF/AIFC, FLAC and Ogg (Opus, Vorbis).
 //!
 //! These readers parse only headers and chunk/page structure with bounded
-//! reads, so inspecting a multi-gigabyte file costs a few kilobytes of I/O.
+//! reads. WAV, AIFF and FLAC cost a few kilobytes of I/O regardless of file
+//! size; Ogg reads one small page header per page to check structure.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 
 use tpt_app_media_qc_core::error::{Error, Result};
@@ -331,6 +333,149 @@ pub fn probe_aiff<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer
 // FLAC
 // ---------------------------------------------------------------------------
 
+/// CRC-8 (polynomial 0x07, initial value 0) over a FLAC frame header.
+fn flac_crc8(data: &[u8]) -> u8 {
+    let mut crc = 0u8;
+    for &b in data {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 {
+                (crc << 1) ^ 0x07
+            } else {
+                crc << 1
+            };
+        }
+    }
+    crc
+}
+
+/// Whether `head` starts with a well-formed FLAC frame header whose CRC-8 is correct.
+fn valid_flac_frame_header(head: &[u8]) -> bool {
+    if head.len() < 6 || head[0] != 0xFF || head[1] & 0xFE != 0xF8 {
+        return false;
+    }
+    let block_code = head[2] >> 4;
+    let rate_code = head[2] & 0x0F;
+    let channel_code = head[3] >> 4;
+    let sample_size_code = (head[3] >> 1) & 0x07;
+    // Reserved values: block size 0, sample rate 15, channels 11..=15, sample size 3, reserved bit.
+    if block_code == 0
+        || rate_code == 15
+        || channel_code > 10
+        || sample_size_code == 3
+        || head[3] & 0x01 != 0
+    {
+        return false;
+    }
+    // Coded frame/sample number: UTF-8 style, 1 to 7 bytes.
+    let total = match head[4].leading_ones() {
+        0 => 1usize,
+        n @ 2..=7 => n as usize,
+        _ => return false,
+    };
+    let mut end = 4 + total;
+    end += match block_code {
+        6 => 1,
+        7 => 2,
+        _ => 0,
+    };
+    end += match rate_code {
+        12 => 1,
+        13 | 14 => 2,
+        _ => 0,
+    };
+    matches!(head.get(end), Some(&crc) if flac_crc8(&head[..end]) == crc)
+}
+
+/// Checks a FLAC file's SEEKTABLE against its length.
+///
+/// Every seek point must lie inside the file and the last one must start a
+/// valid frame. A file cut short loses the frames behind its seek points, so
+/// truncation shows up here without decoding. Files without a SEEKTABLE return
+/// `None`: truncation is then only found by decoding.
+fn flac_seektable_error<R: Read + Seek>(r: &mut R, len: u64) -> Option<String> {
+    const MAX_METADATA_BLOCKS: usize = 1024;
+    const MAX_SEEKTABLE_BYTES: u64 = 1024 * 1024;
+
+    // Walk the metadata blocks that follow the "fLaC" marker.
+    let mut pos = 4u64;
+    let mut seektable: Option<(u64, u64)> = None;
+    for _ in 0..MAX_METADATA_BLOCKS {
+        if pos + 4 > len {
+            return Some(format!("FLAC metadata block at offset {pos} is cut short"));
+        }
+        r.seek(SeekFrom::Start(pos)).ok()?;
+        let mut h = [0u8; 4];
+        if !read_exact(r, &mut h) {
+            return None;
+        }
+        let last = h[0] & 0x80 != 0;
+        let kind = h[0] & 0x7F;
+        let size = u64::from(u32::from_be_bytes([0, h[1], h[2], h[3]]));
+        let body = pos + 4;
+        if body + size > len {
+            return Some(format!(
+                "FLAC metadata block at offset {pos} declares {size} bytes but the file is truncated"
+            ));
+        }
+        if kind == 3 {
+            seektable = Some((body, size));
+        }
+        pos = body + size;
+        if last {
+            let (start, size) = seektable?;
+            if size > MAX_SEEKTABLE_BYTES {
+                return None;
+            }
+            return flac_check_seektable(r, len, start, size, pos);
+        }
+    }
+    None
+}
+
+fn flac_check_seektable<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    start: u64,
+    size: u64,
+    first_frame: u64,
+) -> Option<String> {
+    // Each seek point is 18 bytes: sample number (8), frame offset (8), sample count (2).
+    r.seek(SeekFrom::Start(start)).ok()?;
+    let mut table = vec![0u8; size as usize];
+    if !read_exact(r, &mut table) {
+        return None;
+    }
+    let mut furthest: Option<u64> = None;
+    for point in table.chunks_exact(18) {
+        let mut sample = [0u8; 8];
+        sample.copy_from_slice(&point[..8]);
+        if u64::from_be_bytes(sample) == u64::MAX {
+            continue; // placeholder point
+        }
+        let mut offset = [0u8; 8];
+        offset.copy_from_slice(&point[8..16]);
+        let at = first_frame.saturating_add(u64::from_be_bytes(offset));
+        if at >= len {
+            return Some(format!(
+                "FLAC seek table points to a frame at offset {at}, past the end of the file; the file is truncated"
+            ));
+        }
+        furthest = Some(furthest.map_or(at, |f: u64| f.max(at)));
+    }
+    let at = furthest?;
+    r.seek(SeekFrom::Start(at)).ok()?;
+    let mut head = [0u8; 32];
+    let n = r.by_ref().take(32).read(&mut head).ok()?;
+    if valid_flac_frame_header(&head[..n]) {
+        None
+    } else {
+        Some(format!(
+            "FLAC seek point at offset {at} does not start a valid frame; the file is damaged or truncated"
+        ))
+    }
+}
+
 pub fn probe_flac<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer> {
     r.seek(SeekFrom::Start(4))?;
     let mut header = [0u8; 4];
@@ -365,6 +510,9 @@ pub fn probe_flac<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer
             "flac",
             "STREAMINFO sample rate is zero",
         ));
+    }
+    if let Some(reason) = flac_seektable_error(r, len) {
+        return Ok(ProbedContainer::corrupt("flac", reason));
     }
     // total == 0 means "unknown".
     let duration_ms = (total > 0).then(|| total * 1000 / u64::from(rate));
@@ -444,6 +592,77 @@ fn last_granule<R: Read + Seek>(r: &mut R, len: u64) -> Option<i64> {
     best
 }
 
+/// Walks every Ogg page header and checks the container structure. Page bodies
+/// are skipped, so this costs one small read per page.
+///
+/// Returns the first problem found: a page cut short by the end of the file, a
+/// lost page sync, a skipped page sequence number within a logical stream, or a
+/// logical stream that never reaches its end-of-stream page (the usual sign of a
+/// file cut off at a page boundary). I/O failures return `None` (unverified).
+fn ogg_structure_error<R: Read + Seek>(r: &mut R, len: u64) -> Option<String> {
+    const FLAG_BOS: u8 = 0x02;
+    const FLAG_EOS: u8 = 0x04;
+
+    let mut pos = 0u64;
+    // Next expected page sequence number, per logical stream serial.
+    let mut expected: BTreeMap<u32, u32> = BTreeMap::new();
+    // Streams whose end-of-stream page has not been seen.
+    let mut open: BTreeSet<u32> = BTreeSet::new();
+    while pos < len {
+        if len - pos < 27 {
+            return Some(format!(
+                "Ogg data at offset {pos} is a cut-short page; the file is truncated"
+            ));
+        }
+        r.seek(SeekFrom::Start(pos)).ok()?;
+        let mut h = [0u8; 27];
+        if !read_exact(r, &mut h) {
+            return None;
+        }
+        if &h[..4] != b"OggS" || h[4] != 0 {
+            return Some(format!("lost Ogg page sync at offset {pos}"));
+        }
+        let flags = h[5];
+        let serial = u32::from_le_bytes([h[14], h[15], h[16], h[17]]);
+        let seq = u32::from_le_bytes([h[18], h[19], h[20], h[21]]);
+        let segments = usize::from(h[26]);
+        let mut table = vec![0u8; segments];
+        if !read_exact(r, &mut table) {
+            return Some(format!("Ogg page at offset {pos} is cut short"));
+        }
+        let body: u64 = table.iter().map(|s| u64::from(*s)).sum();
+        let page_len = 27 + segments as u64 + body;
+        if page_len > len - pos {
+            return Some(format!(
+                "Ogg page at offset {pos} declares {page_len} bytes but only {} remain; the file is truncated",
+                len - pos
+            ));
+        }
+        if flags & FLAG_BOS == 0 {
+            if let Some(&want) = expected.get(&serial) {
+                if want != seq {
+                    return Some(format!(
+                        "Ogg stream {serial:#010x} skips from page {} to page {seq}; pages are missing",
+                        want.wrapping_sub(1)
+                    ));
+                }
+            }
+        }
+        expected.insert(serial, seq.wrapping_add(1));
+        if flags & FLAG_EOS != 0 {
+            open.remove(&serial);
+        } else {
+            open.insert(serial);
+        }
+        pos += page_len;
+    }
+    open.iter().next().map(|serial| {
+        format!(
+            "Ogg stream {serial:#010x} has no end-of-stream page; the file is truncated"
+        )
+    })
+}
+
 pub fn probe_ogg<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer> {
     let Some(packet) = first_ogg_packet(r) else {
         return Ok(ProbedContainer::corrupt(
@@ -451,6 +670,9 @@ pub fn probe_ogg<R: Read + Seek>(r: &mut R, len: u64) -> Result<ProbedContainer>
             "no readable first Ogg page",
         ));
     };
+    if let Some(reason) = ogg_structure_error(r, len) {
+        return Ok(ProbedContainer::corrupt("ogg", reason));
+    }
     let granule = last_granule(r, len);
 
     if packet.starts_with(b"OpusHead") && packet.len() >= 19 {
@@ -635,7 +857,7 @@ mod tests {
         si[16] = (total >> 8) as u8;
         si[17] = total as u8;
         let mut v = b"fLaC".to_vec();
-        v.extend([0x00, 0, 0, 34]);
+        v.extend([0x80, 0, 0, 34]); // last metadata block
         v.extend(si);
         let len = v.len() as u64;
         let c = probe_flac(&mut Cursor::new(v), len).unwrap();
@@ -648,14 +870,15 @@ mod tests {
         assert_eq!(c.duration_ms, Some(2000));
     }
 
-    fn ogg_page(packet: &[u8], granule: i64, bos: bool) -> Vec<u8> {
+    /// One Ogg page on serial 1 with the given sequence number and flags.
+    fn ogg_page(packet: &[u8], granule: i64, bos: bool, seq: u32, eos: bool) -> Vec<u8> {
         let mut v = b"OggS".to_vec();
         v.push(0);
-        v.push(if bos { 2 } else { 0 });
+        v.push(u8::from(bos) * 2 | u8::from(eos) * 4);
         v.extend(granule.to_le_bytes());
-        v.extend(1u32.to_le_bytes());
-        v.extend(0u32.to_le_bytes());
-        v.extend(0u32.to_le_bytes());
+        v.extend(1u32.to_le_bytes()); // serial
+        v.extend(seq.to_le_bytes());
+        v.extend(0u32.to_le_bytes()); // checksum (not verified)
         v.push(1);
         v.push(packet.len() as u8);
         v.extend(packet);
@@ -671,8 +894,8 @@ mod tests {
         head.extend(48_000u32.to_le_bytes());
         head.extend(0i16.to_le_bytes());
         head.push(0);
-        let mut v = ogg_page(&head, 0, true);
-        v.extend(ogg_page(b"payload", 96_312, false));
+        let mut v = ogg_page(&head, 0, true, 0, false);
+        v.extend(ogg_page(b"payload", 96_312, false, 1, true));
         let len = v.len() as u64;
         let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
         assert_eq!(c.streams[0].stream.codec.as_deref(), Some("opus"));
@@ -689,8 +912,8 @@ mod tests {
         head.extend(48_000u32.to_le_bytes());
         head.extend(0i16.to_le_bytes());
         head.push(0);
-        let mut v = ogg_page(&head, 0, true);
-        v.extend(ogg_page(b"payload", i64::MAX, false));
+        let mut v = ogg_page(&head, 0, true, 0, false);
+        v.extend(ogg_page(b"payload", i64::MAX, false, 1, true));
         let len = v.len() as u64;
         let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
         assert!(c.duration_ms.is_some());
@@ -708,8 +931,8 @@ mod tests {
         head.extend(0i32.to_le_bytes());
         head.push(0xB8);
         head.push(1);
-        let mut v = ogg_page(&head, 0, true);
-        v.extend(ogg_page(b"x", 88_200, false));
+        let mut v = ogg_page(&head, 0, true, 0, false);
+        v.extend(ogg_page(b"x", 88_200, false, 1, true));
         let len = v.len() as u64;
         let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
         let s = &c.streams[0].stream;
@@ -720,8 +943,142 @@ mod tests {
 
     #[test]
     fn ogg_with_other_codecs_is_refused() {
-        let v = ogg_page(b"\x80theora012345678901234567890", 0, true);
+        let v = ogg_page(b"\x80theora012345678901234567890", 0, true, 0, true);
         let len = v.len() as u64;
         assert!(probe_ogg(&mut Cursor::new(v), len).is_err());
+    }
+
+    fn opus_head() -> Vec<u8> {
+        let mut head = b"OpusHead".to_vec();
+        head.extend([1, 2]);
+        head.extend(312u16.to_le_bytes());
+        head.extend(48_000u32.to_le_bytes());
+        head.extend(0i16.to_le_bytes());
+        head.push(0);
+        head
+    }
+
+    #[test]
+    fn ogg_stream_cut_at_a_page_boundary_is_corrupt() {
+        // No end-of-stream page: the file stops at a page boundary.
+        let mut v = ogg_page(&opus_head(), 0, true, 0, false);
+        v.extend(ogg_page(b"payload", 48_000, false, 1, false));
+        let len = v.len() as u64;
+        let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
+        assert!(
+            matches!(c.validity, ContainerValidity::Corrupt(ref r) if r.contains("end-of-stream")),
+            "{:?}",
+            c.validity
+        );
+    }
+
+    #[test]
+    fn ogg_page_cut_mid_body_is_corrupt() {
+        let mut v = ogg_page(&opus_head(), 0, true, 0, false);
+        v.extend(ogg_page(b"payload", 48_000, false, 1, true));
+        v.truncate(v.len() - 3);
+        let len = v.len() as u64;
+        let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
+        assert!(
+            matches!(c.validity, ContainerValidity::Corrupt(ref r) if r.contains("truncated")),
+            "{:?}",
+            c.validity
+        );
+    }
+
+    #[test]
+    fn ogg_skipped_page_sequence_is_corrupt() {
+        let mut v = ogg_page(&opus_head(), 0, true, 0, false);
+        v.extend(ogg_page(b"payload", 48_000, false, 2, true)); // page 1 is missing
+        let len = v.len() as u64;
+        let c = probe_ogg(&mut Cursor::new(v), len).unwrap();
+        assert!(
+            matches!(c.validity, ContainerValidity::Corrupt(ref r) if r.contains("pages are missing")),
+            "{:?}",
+            c.validity
+        );
+    }
+
+    #[test]
+    fn ogg_every_truncation_point_is_handled_without_panic() {
+        let mut full = ogg_page(&opus_head(), 0, true, 0, false);
+        full.extend(ogg_page(b"payload", 96_312, false, 1, true));
+        for n in 0..full.len() {
+            let bytes = full[..n].to_vec();
+            let len = bytes.len() as u64;
+            let _ = probe_ogg(&mut Cursor::new(bytes), len);
+        }
+    }
+
+    /// A FLAC file: STREAMINFO (48 kHz, stereo, 16-bit) and a SEEKTABLE with the
+    /// given `(sample, offset-from-first-frame)` points, then `audio`.
+    fn flac_with_seektable(points: &[(u64, u64)], audio: &[u8]) -> Vec<u8> {
+        let mut v = b"fLaC".to_vec();
+        v.extend([0x00, 0, 0, 34]);
+        let mut si = [0u8; 34];
+        si[10] = (48_000u32 >> 12) as u8;
+        si[11] = (48_000u32 >> 4) as u8;
+        si[12] = (((48_000u32 & 0xF) << 4) | (1 << 1)) as u8;
+        si[13] = 15 << 4;
+        si[17] = 0x80; // 128 samples, so the stream is not empty
+        v.extend(si);
+        v.push(0x83); // last block, SEEKTABLE
+        let table_len = 18 * points.len() as u32;
+        v.extend(&table_len.to_be_bytes()[1..]);
+        for (sample, offset) in points {
+            v.extend(sample.to_be_bytes());
+            v.extend(offset.to_be_bytes());
+            v.extend([0x10, 0]);
+        }
+        v.extend(audio);
+        v
+    }
+
+    /// A well-formed FLAC frame header (block 192, STREAMINFO rate, mono, 16-bit, frame 0).
+    fn flac_frame_header() -> Vec<u8> {
+        let mut h = vec![0xFF, 0xF8, 0x10, 0x08, 0x00];
+        h.push(flac_crc8(&h));
+        h
+    }
+
+    #[test]
+    fn flac_seektable_pointing_at_a_valid_frame_passes() {
+        let v = flac_with_seektable(&[(0, 0)], &flac_frame_header());
+        let len = v.len() as u64;
+        let c = probe_flac(&mut Cursor::new(v), len).unwrap();
+        assert_eq!(c.validity, ContainerValidity::Ok);
+    }
+
+    #[test]
+    fn flac_seek_point_past_end_of_file_is_corrupt() {
+        let v = flac_with_seektable(&[(0, 0), (4096, 100_000)], &flac_frame_header());
+        let len = v.len() as u64;
+        let c = probe_flac(&mut Cursor::new(v), len).unwrap();
+        assert!(
+            matches!(c.validity, ContainerValidity::Corrupt(ref r) if r.contains("past the end")),
+            "{:?}",
+            c.validity
+        );
+    }
+
+    #[test]
+    fn flac_seek_point_that_is_not_a_frame_is_corrupt() {
+        let v = flac_with_seektable(&[(0, 0)], &[0xAA; 32]);
+        let len = v.len() as u64;
+        let c = probe_flac(&mut Cursor::new(v), len).unwrap();
+        assert!(
+            matches!(c.validity, ContainerValidity::Corrupt(ref r) if r.contains("valid frame")),
+            "{:?}",
+            c.validity
+        );
+    }
+
+    #[test]
+    fn flac_frame_header_crc_is_checked() {
+        let mut h = flac_frame_header();
+        assert!(valid_flac_frame_header(&h));
+        let last = h.len() - 1;
+        h[last] ^= 0x01;
+        assert!(!valid_flac_frame_header(&h));
     }
 }
