@@ -142,11 +142,11 @@ impl PerceptionAnalyzer {
         }
         Some(PerceptualStats {
             frames_sampled: self.frames,
-            blockiness: (self.block_frames > 0).then(|| self.block_sum / self.block_frames as f64),
+            blockiness: (self.block_frames > 0).then_some(self.block_sum / self.block_frames as f64),
             blockiness_max: (self.block_frames > 0).then_some(self.block_max),
             blockiness_frames: self.block_frames,
-            blur: (self.blur_frames > 0).then(|| self.blur_sum / self.blur_frames as f64),
-            noise: (self.noise_frames > 0).then(|| self.noise_sum / self.noise_frames as f64),
+            blur: (self.blur_frames > 0).then_some(self.blur_sum / self.blur_frames as f64),
+            noise: (self.noise_frames > 0).then_some(self.noise_sum / self.noise_frames as f64),
             flat_frames: self.noise_frames,
             resolution_limited: self.resolution_limited,
         })
@@ -209,7 +209,7 @@ fn blur(plane: &LumaPlane, w: usize, h: usize) -> Option<f64> {
             n += 1.0;
         }
     }
-    (n > 0.0).then(|| total / n / (4.0 * 255.0))
+    (n > 0.0).then_some(total / n / (4.0 * 255.0))
 }
 
 /// Standard deviation of luma inside flat regions.
