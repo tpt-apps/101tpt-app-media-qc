@@ -21,7 +21,9 @@ no mandatory network access are required.
   Opus/Vorbis/FLAC/PCM audio. A Kinetix-backed AV1/VP9 decode pass measures
   frame rate, black/freeze/duplicate segments, corrupt-frame errors and luma
   statistics, and a Cadence-backed pass measures standalone WAV/AIFF/FLAC audio
-  (silence, clipping, peaks, loudness, phase, DC offset). Files in H.264, HEVC,
+  and Opus audio in MP4, Matroska/WebM and MPEG-TS (silence, clipping, peaks,
+  loudness, phase, DC offset). Truncated FLAC and Ogg files and fragmented MP4
+  timing are detected from file structure. Files in H.264, HEVC,
   AAC, ProRes and other patent-encumbered or unsupported formats are **refused**
   with an "unsupported" message and never parsed (see
   [`docs/supported-formats.md`](./docs/supported-formats.md)).
@@ -65,7 +67,8 @@ cargo tauri build --config crates/tpt-app-media-qc-tauri/tauri.conf.json
 Pushing a `vX.Y.Z` tag that matches the Tauri configuration version runs
 [`.github/workflows/release.yml`](./.github/workflows/release.yml). It builds
 unsigned Windows, macOS and Linux bundles on native runners and attaches them
-to a draft GitHub Release. The workflow does not sign, notarize or upload to
+to a draft GitHub Release, along with a `SHA256SUMS.txt` that the workflow
+verifies before upload. The workflow does not sign, notarize or upload to
 Gumroad; those remain launch gates in [`GUMROAD.md`](./GUMROAD.md).
 
 No external tools are needed: the metadata pass is built in. The current release
@@ -112,9 +115,11 @@ format), `4` = asset not found, `5` = profile missing or invalid.
 Container and stream metadata come from the built-in royalty-free inspector.
 Full scans add the pinned TPT Kinetix AV1 and VP9 decoders for MP4/ISO-BMFF,
 Matroska/WebM and MPEG-TS video, and pinned TPT Cadence readers for standalone
-WAV, AIFF/AIFC and FLAC audio. The current Kinetix demuxers are in-memory, so
-that video adapter refuses inputs over 512 MiB. Embedded and Ogg audio are
-inspected for metadata only, so their audio measurements stay `Inconclusive`.
+WAV, AIFF/AIFC and FLAC audio, and mono or stereo Opus audio embedded in MP4,
+Matroska/WebM and MPEG-TS. The current Kinetix demuxers are in-memory, so the
+video and embedded-audio adapters refuse inputs over 512 MiB. Other embedded
+audio (Vorbis, FLAC, PCM) and Ogg files are inspected for metadata only, so
+their audio measurements stay `Inconclusive`.
 
 ## Repository layout
 
@@ -128,7 +133,11 @@ crates/
   tpt-app-media-qc-pipeline  Inspection boundary, engine, scheduler, verdict
   tpt-app-media-qc-profile   YAML profile parsing and deterministic hashing
   tpt-app-media-qc-report    JSON / HTML / CSV / PDF report generation
+  tpt-app-media-qc-probe     In-process royalty-free container inspector
   tpt-app-media-qc-decode    Kinetix video and Cadence audio measurement adapters
+  tpt-app-media-qc-plugin    Plugin discovery, manifest validation and contained execution
+  tpt-app-media-qc-plugin-sdk  Protocol types and helpers for third-party rule plugins
+  tpt-app-media-qc-store     SQLite persistence (assets, jobs, findings, profiles)
   tpt-app-media-qc-cli       Command-line application
   tpt-app-media-qc-tauri     Native Tauri desktop application
   tpt-app-media-qc-test      Shared test utilities and golden-test harness

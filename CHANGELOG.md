@@ -31,10 +31,29 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   opus`. The README exit-code table now matches the real codes.
 - Decode adapters now pick their video track by the container's native track
   id, so decode and metadata agree on stream indices.
-- Not yet read: fragmented MP4 (`moof`), `ctts`/edit lists. See
-  `docs/supported-formats.md`.
+- Not yet read: `ctts`/edit lists. Fragmented MP4 timing is read from `moof`
+  headers (sample data is never read). See `docs/supported-formats.md`.
 
 ### Added
+
+- Fragmented MP4 (CMAF/DASH) timing: frame rate, bitrate, duration and timeline
+  gaps are measured from `moof`/`traf`/`tfhd`/`tfdt`/`trun` headers for tracks
+  whose `moov` sample tables are empty. Truncated fragments are reported as
+  corrupt. Decoding fragments still depends on the pinned demuxer.
+- Opus audio inside MP4/MOV, Matroska/WebM and MPEG-TS is decoded in process
+  (mono and stereo), so its silence, clipping, peak and loudness measurements
+  are real values. Pre-skip and MPEG-TS trim are not applied. Other embedded
+  audio codecs and Ogg files remain metadata-only.
+- AV1 in MPEG-TS streams that have no registration descriptor (stream type
+  `0x06`) is detected when the payload opens with an AV1 temporal delimiter and
+  parses as AV1. Unregistered private data is still reported as unsupported.
+- Truncation detection for FLAC and Ogg: a FLAC SEEKTABLE point past the end of
+  the file, or one that does not start a valid frame (header CRC-8), is corrupt.
+  An Ogg page cut short, a lost page sync, a skipped page sequence number or a
+  logical stream with no end-of-stream page is corrupt.
+- `SHA256SUMS.txt` is published with every release asset. The release job
+  verifies it before upload, and the release notes explain how to check a
+  download.
 
 - Plugin SDK and third-party rules (spec §27): plugins are separate programs
   that exchange JSON over stdin/stdout. New crates
@@ -264,6 +283,7 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exporters stage output in RAII-managed temporary files before replacement.
 - Deterministic time handling now uses wide rational comparison and records
   59.94 drop-frame boundaries without arithmetic underflow.
+- PDF reports use `lopdf` 0.42 (previously 0.36).
 
 ### Deprecated
 
@@ -280,6 +300,9 @@ to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- PDF report word-wrapping measured text in bytes, so a long word or a
+  multi-byte UTF-8 character (for example `�` or an emoji) could panic when
+  split. Wrapping now counts characters and splits only on character boundaries.
 - `video.corrupt_frames` no longer fails an asset when nothing was decoded:
   with zero decoded frames the rule reports `Inconclusive` ("video decode
   produced no frames…") instead of counting the recorded decode errors against
