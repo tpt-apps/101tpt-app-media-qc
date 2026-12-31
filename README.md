@@ -157,7 +157,8 @@ under either licence; see [`LICENSE-MIT`](./LICENSE-MIT) and
 Unless you explicitly state otherwise, any contribution intentionally submitted
 for inclusion in this project is licensed under the terms above.
 
-TPT Media QC is the commercial application tier of the TPT Apps family. It
-reuses the open-source TPT media foundations (`tpt-kinetix`, `tpt-cadence`,
+TPT Media QC is the application tier of the TPT Apps family, released as open
+source. A paid, ready-to-run installer is sold for convenience (see
+[`GUMROAD.md`](./GUMROAD.md)). It reuses the open-source TPT media foundations (`tpt-kinetix`, `tpt-cadence`,
 `tpt-dsp`, `tpt-visual`, `tpt-voice`, `tpt-av-asset`, `tpt-av-test`); product
 business logic stays in this repository ([spec §23]).

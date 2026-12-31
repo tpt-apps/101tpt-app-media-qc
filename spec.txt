@@ -52,39 +52,27 @@ Media localisation companies
 
 The product should be positioned as professional software rather than a consumer utility.
 
-2.1 Initial pricing hypothesis
+2.1 Pricing
 
-Pricing is a commercial hypothesis and must be validated before launch.
+The source code is free and open source under MIT OR Apache-2.0. The paid
+product is a ready-to-run, one-click installer for Windows, macOS and Linux,
+sold for convenience.
 
-Suggested initial structure:
+Single edition:
 
-Edition
+Price: $150, one-time purchase.
 
-Indicative price
+Includes updates within the major version the buyer purchased (for example,
+all 1.x releases). A new major version is sold separately.
 
-Intended buyer
+Installers are unsigned. The listing must state this and give the install
+steps for each platform. Publish SHA-256 checksums for every installer.
 
-Professional
+Avoid recurring cloud infrastructure costs. The product works offline and
+needs no account, licence server or activation.
 
-$499
-
-Individual professional
-
-Studio
-
-$999
-
-Small production team
-
-Facility
-
-$1,999+
-
-Multi-user/specialist facility
-
-Avoid recurring cloud infrastructure costs in the initial product.
-
-A perpetual licence should be supported. Optional paid major-version upgrades can be introduced later.
+Pricing is a commercial hypothesis and must be validated before launch
+against comparable tools (see docs/competitive-pricing.md).
 
 2.2 Competitive positioning
 
@@ -1708,47 +1696,25 @@ The final level is important for the high-ticket positioning.
 
 29. Commercial Product Packaging
 
-Professional
+One edition, one price ($150, see §2.1). Included:
 
 unlimited local files
 
-full technical QC
+full technical QC and perceptual checks
 
-reports
+reports (JSON, HTML, PDF, CSV) and report templates
 
-profiles
+profiles and custom rules
 
-CLI
+CLI and watch folders
 
-one-machine licence
+one-click installers for Windows, macOS and Linux
 
-Studio
+updates within the purchased major version
 
-multiple local machines
-
-advanced perceptual checks
-
-custom profiles
-
-automation
-
-priority updates
-
-Facility
-
-multiple machines
-
-LAN workers
-
-central profile distribution
-
-audit history
-
-advanced integrations
-
-commercial support
-
-Do not build the Facility features until there is evidence customers need them.
+Facility-scale features (LAN workers, central profile distribution, audit
+history, advanced integrations, commercial support) are not sold. Do not build
+them until there is evidence customers need them.
 
 30. Definition of Done
 

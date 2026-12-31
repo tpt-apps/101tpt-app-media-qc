@@ -164,6 +164,6 @@ Plugins in other languages follow the JSON shapes above.
 
 ## Out of scope
 
-Facility management, distributed local workers and LAN processing are
-Facility-tier features that the spec says not to build until customers need
-them (spec §29, §32). They are not implemented.
+Facility management, distributed local workers and LAN processing are not
+implemented, and they are not sold. The spec says not to build them until
+customers need them (spec §29, §32).

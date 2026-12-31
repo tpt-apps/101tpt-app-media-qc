@@ -56,9 +56,18 @@ backward jumps, MPEG-TS continuity/CRC errors, and inconsistent sample tables
 are reported through `container.timestamp_continuity` and
 `container.malformed_metadata`.
 
-Fragmented MP4 (CMAF/DASH segments, `moof` boxes) is not read yet: fields that
-depend on sample tables are left unmeasured and the affected rules report
-`Inconclusive`.
+FLAC and Ogg truncation is detected from the file's own structure: a FLAC
+SEEKTABLE point past the end of the file, or one that does not start a valid
+frame, and an Ogg page cut short, a skipped page sequence number, or a stream
+with no end-of-stream page, are reported as container-validity problems. A FLAC
+without a SEEKTABLE, or a cut inside the last seek interval, is only found by
+decoding.
+
+Fragmented MP4 (CMAF/DASH segments, `moof` boxes): fragment headers are read
+(never the media data), so frame rate, bitrate, duration and timestamp gaps are
+measured. Decoding fragments needs demuxer support that the pinned Kinetix
+release does not have, so the video decode rules report `Inconclusive` for
+fragmented files.
 
 ## 4. Full-decode coverage
 
@@ -74,11 +83,14 @@ Decode adapters are narrow and capability-driven:
   loudness range (EBU Tech 3342), stereo phase and DC offset. Loudness needs at
   least one complete 400 ms gating block and loudness range at least 3 s; shorter
   audio reports them as unmeasured, never as a compliant value.
-- **Not decoded:** audio inside MP4/Matroska/MPEG-TS (Opus, Vorbis, FLAC, PCM
-  elementary streams) and Ogg files are inspected for metadata only, so their
-  silence, clipping, peak and loudness rules report `Inconclusive`. The video
-  adapter refuses inputs over 512 MiB because the pinned demuxers are
-  in-memory.
+- **Opus inside MP4, Matroska/WebM and MPEG-TS:** decoded in process, mono and
+  stereo only. The same measurements as standalone audio apply. Opus pre-skip
+  and MPEG-TS start/end trim values are not applied, so a few milliseconds of
+  encoder priming are measured. Files over 512 MiB are not decoded because the
+  pinned demuxers are in-memory.
+- **Not decoded:** Vorbis, FLAC and PCM audio inside MP4/Matroska/MPEG-TS, and
+  Ogg files, are inspected for metadata only, so their silence, clipping, peak
+  and loudness rules report `Inconclusive`.
 - Unsupported or incomplete coverage always yields `Inconclusive`; an empty
   measurement is never turned into a pass.
 

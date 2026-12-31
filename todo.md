@@ -149,9 +149,9 @@ Ordered per spec §31 (Recommended Implementation Order), scoped per spec §26 (
 
 - [x] New crate `tpt-app-media-qc-probe`: content sniffing, royalty-free allow-list (AV1/VP9, Opus/Vorbis/FLAC/PCM, text subtitles), refusal of everything else, readers for ISO-BMFF, Matroska/WebM, MPEG-TS, WAV, AIFF, FLAC and Ogg with bounded seek-based I/O; damaged files become `Corrupt` findings; timestamp gaps and malformed metadata now measured
 - [x] Cut over: ffprobe code deleted from the CLI, `make_inspector` infallible, CI no longer installs ffmpeg, `real_media` tests generate files in Rust, fuzz target `container_probe`, docs/GUMROAD/README updated
-- [ ] Fragmented MP4 (`moof/trun/sidx`) — CMAF/DASH AV1 is not read yet; affected rules report `Inconclusive`
-- [ ] AV1 in MPEG-TS without a registration descriptor (as written by some muxers) is listed as a data stream
-- [ ] Truncated FLAC/Ogg files are only detected when decoded (no index to cross-check)
+- [x] Fragmented MP4 (`moof/traf/tfhd/tfdt/trun`) — fragment headers are read (never `mdat`), so frame rate, bitrate, duration and timestamp gaps are measured for fragmented tracks. Decoding fragments still needs Kinetix `Mp4Demuxer` support (the pinned rev has none), so decode rules report `Inconclusive` for fragments
+- [x] AV1 in MPEG-TS without a registration descriptor — a `0x06` stream whose payload opens with an AV1 temporal delimiter and parses as AV1 is reported as AV1 video (`ts_av1_without_registration` diagnostic)
+- [x] Truncated FLAC/Ogg detection — FLAC: a SEEKTABLE point past end of file, or one that does not start a valid frame (header CRC-8), is corrupt. Ogg: a page cut short, a lost page sync, a skipped page sequence number, or a stream with no end-of-stream page is corrupt. Limits: a FLAC without a SEEKTABLE, or a cut inside the final seek interval, is still only found by decoding
 
 ---
 
@@ -227,7 +227,7 @@ was bumped and both decoders run strict.
 - [x] MPEG-TS video decode via Kinetix's `TsDemuxer` (188-byte packets; codec identity from the PMT registration descriptor `AV01`/`vp09`): AV1 decodes end to end, VP9 is routed to the VP9 decoder, and H.264 elementary streams stay `Unsupported` with no decode error recorded. Audio inside a transport stream is demuxed but not decoded, so its audio findings remain `Inconclusive`.
 - [x] Standards-accurate audio levels: true peak (BS.1770-4 Annex 2, 4× oversampling through a polyphase reconstruction filter) and gated integrated loudness (BS.1770-4 K-weighting, 400 ms blocks, −70 LUFS absolute and −10 LU relative gates) are now measured in the Cadence adapter, cross-checked against `ffmpeg -af ebur128` reference readings. Loudness range (EBU Tech 3342: 3 s short-term windows, −70 LUFS / −20 LU gates, 10th–95th percentile) is now measured too
 - [x] EBU Tech 3342 loudness range
-- [ ] Optional follow-up: embedded-audio decode via Kinetix/Cadence (Opus elementary streams inside MP4/MKV/TS) and surfacing momentary/short-term max loudness in reports (meter methods exist)
+- [x] Embedded Opus audio decode in MP4, Matroska/WebM and MPEG-TS (Kinetix demux, Cadence Opus decode, in process; TS control-header framing handled; mono and stereo only). Still open: surfacing momentary/short-term max loudness in reports (meter methods exist)
 
 ---
 
@@ -268,9 +268,8 @@ was bumped and both decoders run strict.
 
 ## Commercial / Packaging Notes (reference, not phase-gated)
 
-- [ ] Validate pricing hypothesis (spec §2.1): Professional $499, Studio $999, Facility $1,999+
-- [ ] Implement edition feature gating (spec §29): Professional / Studio / Facility
-- [ ] Defer Facility-tier features (LAN workers, central profile distribution) until customer demand is evidenced (spec §29, §32)
-- [ ] Gumroad launch checklist tracked in `GUMROAD.md` (remaining blockers are
-      licensing model, `ffprobe` packaging/documentation, release artifacts,
-      signing and private-beta validation)
+- [x] Pricing decided: source free under MIT/Apache-2.0; paid product is one edition at $150 one-time, unsigned ready-to-run installers, updates within the major version (spec §2.1). Comparable tools researched in `docs/competitive-pricing.md`
+- [ ] Validate the $150 price with a few target users before launch (see `docs/competitive-pricing.md`)
+- [x] No edition feature gating: one edition, all features (spec §29)
+- [x] Publish SHA-256 checksums with every release — `release.yml` writes and verifies `SHA256SUMS.txt` before attaching it to the draft release
+- [ ] Gumroad launch checklist tracked in `GUMROAD.md` (remaining work: checksums, clean-machine install test with unsigned prompts, listing content, refund/support policy, private beta)
