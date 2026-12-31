@@ -539,7 +539,7 @@ fn demux_opus(
             .tracks()
             .iter()
             .filter(|t| t.codec_id == "A_OPUS")
-            .map(|t| (u64::from(t.track_number), t.track_number as u32))
+            .map(|t| (t.track_number, t.track_number as u32))
             .collect();
         (tracks, Box::new(demuxer) as Box<dyn Demuxer>)
     } else if is_iso_bmff(&bytes) {

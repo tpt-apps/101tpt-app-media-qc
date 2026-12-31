@@ -9,6 +9,9 @@ read.
   MPEG-TS, through `tpt-kinetix-demux`, `tpt-kinetix-av1` and `tpt-kinetix-vp9`.
 - **Standalone audio** is decoded by Cadence: WAV, AIFF/AIFC and FLAC, through
   `tpt-av-cadence-wav`, `-aiff` and `-flac`.
+- **Embedded Opus audio** in MP4/ISO-BMFF, Matroska/WebM and MPEG-TS is demuxed
+  by Kinetix and decoded in process by the Cadence Opus decoder. Mono and stereo
+  only.
 
 Both pinned foundations come from specific git revisions in the workspace
 `Cargo.toml`. That keeps their shared core types identical across crates.
@@ -20,9 +23,12 @@ Both pinned foundations come from specific git revisions in the workspace
 | `KinetixVideoInspector` | Observed frame rate; black, freeze and duplicate-frame ranges; decode-error count; luma statistics; perceptual statistics (blockiness, blur, noise); dead-pixel clusters; general and red flash screening. |
 | `CadenceAudioInspector` | Decoded-frame coverage; silence ranges; clipping; sample peak; true peak (BS.1770-4 Annex 2); gated integrated loudness (BS.1770-4); loudness range (EBU Tech 3342); stereo phase; DC offset. |
 
-Audio inside MP4, Matroska or MPEG-TS containers is demuxed but **not decoded**
-(Opus, Vorbis, FLAC and PCM elementary streams). Its silence, clipping and
-loudness results are `Inconclusive`, never guessed. Ogg is metadata-only too.
+Opus audio inside MP4, Matroska or MPEG-TS is decoded (mono and stereo) and gets
+the same audio measurements as standalone audio. Pre-skip and MPEG-TS trim are
+not applied, so a few milliseconds of encoder priming are measured. Other audio
+inside those containers (Vorbis, FLAC and PCM elementary streams) is demuxed but
+**not decoded**: its silence, clipping and loudness results are `Inconclusive`,
+never guessed. Ogg is metadata-only too.
 
 ## Design rules
 

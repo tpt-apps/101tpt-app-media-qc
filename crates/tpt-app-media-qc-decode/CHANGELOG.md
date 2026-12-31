@@ -30,6 +30,11 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
 - Strict-mode contract: undecodable or unsupported coverage reports
   `Inconclusive`, never a guessed result.
 - 512 MiB in-memory demux bound (`DEFAULT_MAX_DECODE_INPUT_BYTES`).
+- In-process Opus decode for audio embedded in MP4/MOV, Matroska/WebM and
+  MPEG-TS (mono and stereo, Kinetix demux plus Cadence Opus decode), so embedded
+  Opus gets silence, clipping, peak and loudness measurements. Other channel
+  counts are reported as unsupported. MPEG-TS control headers and trim fields are
+  stripped before decoding; pre-skip and trim are not applied.
 
 ### Removed
 
