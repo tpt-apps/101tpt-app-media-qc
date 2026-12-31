@@ -469,32 +469,46 @@ fn wrapped(s: &str, col: &Col) -> Vec<String> {
 }
 
 /// Simple greedy word-wrapping at an approximate character budget.
+///
+/// The budget is measured in `char`s, never bytes, so long words are split
+/// only on character boundaries (splitting inside a multi-byte UTF-8 sequence
+/// would panic).
 fn wrap_text(s: &str, max_chars: usize) -> Vec<String> {
     let max_chars = max_chars.max(1);
     let mut out = Vec::new();
     let mut line = String::new();
+    let mut line_len = 0usize;
     for word in s.split_whitespace() {
-        if word.len() > max_chars {
+        let word_len = word.chars().count();
+        if word_len > max_chars {
             if !line.is_empty() {
                 out.push(std::mem::take(&mut line));
             }
-            let mut rest = word;
-            while rest.len() > max_chars {
-                let (head, tail) = rest.split_at(max_chars);
-                out.push(head.to_string());
-                rest = tail;
+            let mut piece = String::new();
+            let mut piece_len = 0usize;
+            for ch in word.chars() {
+                if piece_len == max_chars {
+                    out.push(std::mem::take(&mut piece));
+                    piece_len = 0;
+                }
+                piece.push(ch);
+                piece_len += 1;
             }
-            line = rest.to_string();
+            line = piece;
+            line_len = piece_len;
             continue;
         }
         if line.is_empty() {
             line.push_str(word);
-        } else if line.len() + 1 + word.len() <= max_chars {
+            line_len = word_len;
+        } else if line_len + 1 + word_len <= max_chars {
             line.push(' ');
             line.push_str(word);
+            line_len += 1 + word_len;
         } else {
             out.push(std::mem::take(&mut line));
             line.push_str(word);
+            line_len = word_len;
         }
     }
     if !line.is_empty() {
@@ -543,6 +557,18 @@ mod tests {
         let lines = wrap_text(&"x".repeat(60), 20);
         assert_eq!(lines.len(), 3);
         assert!(lines.iter().all(|l| l.len() <= 20));
+    }
+
+    #[test]
+    fn wraps_multibyte_text_without_panicking() {
+        // U+FFFD is 3 bytes; splitting by bytes at 4 used to panic.
+        let input = "\u{FFFD}".repeat(10);
+        let lines = wrap_text(&input, 4);
+        assert!(lines.iter().all(|l| l.chars().count() <= 4));
+        assert_eq!(lines.concat(), input);
+
+        let lines = wrap_text("é\u{FFFD}ab cd\u{1F600}\u{1F600}", 3);
+        assert!(lines.iter().all(|l| l.chars().count() <= 3));
     }
 
     #[test]

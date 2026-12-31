@@ -18,7 +18,7 @@ place, so a failed export never leaves a half-written report.
 | `write_json_report` / `write_json` | JSON | Always complete | Canonical output. Used by the CLI `--json` flag and the watch-folder reports. |
 | `write_csv` | CSV | Template-dependent | One row per finding (`WriteCsvOptions`). |
 | `render_html` | HTML | Template-dependent | Single self-contained page (`WriteHtmlOptions`). |
-| `render_pdf` | PDF | Template-dependent | Paginated, with the integrity header and a findings table, using `lopdf` and the base-14 fonts (`WritePdfOptions`). |
+| `render_pdf` | PDF | Template-dependent | Paginated, with the integrity header and a findings table, using `lopdf` (0.42) and the base-14 fonts (`WritePdfOptions`). Text that is not Latin-1 is shown as `?`; wrapping works on characters, so multi-byte text cannot panic. |
 
 ## Templates
 

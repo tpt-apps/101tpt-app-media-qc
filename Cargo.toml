@@ -37,7 +37,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 tempfile = "3"
-lopdf = "0.36"
+lopdf = "0.42"
 notify = "7"
 tauri = "2.11.5"
 tauri-build = "2.6.3"

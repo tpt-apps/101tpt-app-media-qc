@@ -19,3 +19,13 @@ product history see the workspace [`CHANGELOG.md`](../../CHANGELOG.md).
   for HTML, PDF and CSV, and `rule_rollup` for per-rule tables. JSON is always
   complete.
 - Staged, atomic output writes using RAII-managed temporary files.
+
+### Changed
+
+- PDF export uses `lopdf` 0.42 (previously 0.36).
+
+### Fixed
+
+- PDF text wrapping measures characters, not bytes, and splits long words only
+  on character boundaries. Previously a multi-byte UTF-8 character in a long
+  word could panic when split.
