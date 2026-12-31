@@ -13,8 +13,10 @@
 //! The box walk is iterative and follows a fixed path (`moov/trak/mdia/minf/
 //! stbl/...`), so recursion depth is bounded by construction.
 //!
-//! Limitations: fragmented MP4 (`moof`) sample data is not read (only what
-//! `moov` carries is reported); edit lists and `ctts` are ignored.
+//! Fragmented MP4: `moof`/`traf`/`tfhd`/`tfdt`/`trun` headers are read (never
+//! `mdat`) so frame timing, bitrate, duration and timestamp gaps are measured
+//! for tracks whose `moov` sample tables are empty. Decoding fragments depends
+//! on the demuxer. Edit lists and `ctts` are ignored.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Seek, SeekFrom};
@@ -967,6 +969,7 @@ fn build_track<R: Read + Seek>(
     class: &Class,
     fourcc: [u8; 4],
     entry: &[u8],
+    frag: Option<&FragTrack>,
     ctx: &mut Ctx,
 ) -> BuiltTrack {
     let (codec, kind, supported) = match class {
@@ -986,7 +989,13 @@ fn build_track<R: Read + Seek>(
         _ => {}
     }
     let timescale = mdhd.as_ref().map(|m| m.timescale).filter(|t| *t > 0);
-    let duration_ticks = mdhd.as_ref().and_then(|m| m.duration);
+    let frag_ticks = frag.map(FragTrack::total_ticks).filter(|t| *t > 0);
+    // Fragmented files often leave mdhd at zero; the fragments carry the real length.
+    let duration_ticks = match (mdhd.as_ref().and_then(|m| m.duration), frag_ticks) {
+        (Some(d), _) if d > 0 => Some(d),
+        (_, Some(f)) => Some(f),
+        (d, None) => d,
+    };
     let duration_ms = timescale
         .zip(duration_ticks)
         .map(|(ts, d)| ticks_to_ms(d, ts));
@@ -1017,7 +1026,13 @@ fn build_track<R: Read + Seek>(
                 ));
             }
         }
-        let stats = timescale.and_then(|ts| stts_stats(&tables.stts, ts));
+        // Fragmented tracks have an empty `stts`; their timing comes from the fragments.
+        let stts: &[(u32, u32)] = if tables.stts.is_empty() {
+            frag.map_or(&[], |f| f.stts.as_slice())
+        } else {
+            &tables.stts
+        };
+        let stats = timescale.and_then(|ts| stts_stats(stts, ts));
         if let (Some(stats), Some((_, declared))) = (&stats, &tables.stsz) {
             if u64::from(*declared) != stats.samples {
                 ctx.note(format!(
@@ -1026,7 +1041,11 @@ fn build_track<R: Read + Seek>(
                 ));
             }
         }
-        let total_bytes = tables.stsz.as_ref().map_or(0, |(s, _)| s.total_bytes());
+        let total_bytes = if tables.stts.is_empty() {
+            frag.map_or(0, |f| f.total_bytes)
+        } else {
+            tables.stsz.as_ref().map_or(0, |(s, _)| s.total_bytes())
+        };
         let ticks_for_rate = duration_ticks
             .filter(|d| *d > 0)
             .or_else(|| stats.as_ref().map(|s| s.total_ticks));
@@ -1035,7 +1054,8 @@ fn build_track<R: Read + Seek>(
             StreamKind::Video | StreamKind::Audio => {
                 if let (Some(stats), Some(ts)) = (&stats, timescale) {
                     ctx.stts_read = true;
-                    for (s, e) in &stats.gaps {
+                    let fragment_jumps = frag.into_iter().flat_map(|f| f.discontinuities.iter());
+                    for (s, e) in stats.gaps.iter().chain(fragment_jumps) {
                         if ctx.gaps.len() < MAX_GAPS {
                             ctx.gaps
                                 .push(TimeRange::new(ticks_to_ms(*s, ts), ticks_to_ms(*e, ts)));
@@ -1138,6 +1158,299 @@ fn build_track<R: Read + Seek>(
             cues_truncated,
         },
         duration_ms,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fragmented MP4 (moof / traf / tfhd / tfdt / trun)
+// ---------------------------------------------------------------------------
+
+/// Largest `moof` read into memory; larger ones are skipped and noted.
+const MAX_MOOF_BYTES: u64 = 16 * 1024 * 1024;
+
+const TFHD_BASE_OFFSET: u32 = 0x01;
+const TFHD_SAMPLE_DESC: u32 = 0x02;
+const TFHD_DEFAULT_DURATION: u32 = 0x08;
+const TFHD_DEFAULT_SIZE: u32 = 0x10;
+const TFHD_DEFAULT_BASE_IS_MOOF: u32 = 0x02_0000;
+
+const TRUN_DATA_OFFSET: u32 = 0x001;
+const TRUN_FIRST_SAMPLE_FLAGS: u32 = 0x004;
+const TRUN_DURATION: u32 = 0x100;
+const TRUN_SIZE: u32 = 0x200;
+const TRUN_FLAGS: u32 = 0x400;
+const TRUN_CTS_OFFSET: u32 = 0x800;
+
+/// Timing and size facts for one track, accumulated over all its fragments.
+#[derive(Default)]
+struct FragTrack {
+    /// Run-length `(count, delta)` in track ticks, as `stts` stores it.
+    stts: Vec<(u32, u32)>,
+    total_bytes: u64,
+    /// Decode-time jumps between fragments as `(start_ticks, end_ticks)`.
+    discontinuities: Vec<(u64, u64)>,
+    /// Decode time of the next sample, in track ticks.
+    cursor: Option<u64>,
+    samples: u64,
+}
+
+impl FragTrack {
+    fn push_sample(&mut self, delta: u32, size: u32) {
+        match self.stts.last_mut() {
+            Some((count, d)) if *d == delta && *count < u32::MAX => *count += 1,
+            _ => self.stts.push((1, delta)),
+        }
+        self.total_bytes = self.total_bytes.saturating_add(u64::from(size));
+        self.samples += 1;
+        self.cursor = Some(
+            self.cursor
+                .unwrap_or(0)
+                .saturating_add(u64::from(delta)),
+        );
+    }
+
+    fn total_ticks(&self) -> u64 {
+        self.stts.iter().fold(0u64, |a, (c, d)| {
+            a.saturating_add(u64::from(*c) * u64::from(*d))
+        })
+    }
+}
+
+#[derive(Default)]
+struct FragScan {
+    tracks: BTreeMap<u32, FragTrack>,
+    fragments: u64,
+}
+
+struct TrafHeader {
+    track_id: u32,
+    base_offset: Option<u64>,
+    default_base_is_moof: bool,
+    default_duration: Option<u32>,
+    default_size: Option<u32>,
+}
+
+/// `trex` defaults per track: `(default_sample_duration, default_sample_size)`.
+fn trex_defaults(moov: &[u8]) -> BTreeMap<u32, (u32, u32)> {
+    let mut out = BTreeMap::new();
+    let Some(mvex) = find(moov, b"mvex") else {
+        return out;
+    };
+    for b in Boxes::new(mvex)
+        .filter(|b| &b.kind == b"trex")
+        .take(MAX_TRACKS)
+    {
+        if let (Some(id), Some(dur), Some(size)) = (
+            u32_at(b.payload, 4),
+            u32_at(b.payload, 12),
+            u32_at(b.payload, 16),
+        ) {
+            out.insert(id, (dur, size));
+        }
+    }
+    out
+}
+
+fn parse_tfhd(d: &[u8]) -> Option<TrafHeader> {
+    let flags = u32_at(d, 0)? & 0x00FF_FFFF;
+    let mut h = TrafHeader {
+        track_id: u32_at(d, 4)?,
+        base_offset: None,
+        default_base_is_moof: (flags & TFHD_DEFAULT_BASE_IS_MOOF) != 0,
+        default_duration: None,
+        default_size: None,
+    };
+    let mut o = 8usize;
+    if flags & TFHD_BASE_OFFSET != 0 {
+        h.base_offset = Some(u64_at(d, o)?);
+        o += 8;
+    }
+    if flags & TFHD_SAMPLE_DESC != 0 {
+        o += 4;
+    }
+    if flags & TFHD_DEFAULT_DURATION != 0 {
+        h.default_duration = Some(u32_at(d, o)?);
+        o += 4;
+    }
+    if flags & TFHD_DEFAULT_SIZE != 0 {
+        h.default_size = Some(u32_at(d, o)?);
+    }
+    Some(h)
+}
+
+/// `baseMediaDecodeTime` of a `tfdt` box.
+fn parse_tfdt(d: &[u8]) -> Option<u64> {
+    match *d.first()? {
+        1 => u64_at(d, 4),
+        _ => u32_at(d, 4).map(u64::from),
+    }
+}
+
+/// Reads every `moof` box, skipping `mdat` payloads, and accumulates per-track facts.
+fn scan_fragments<R: Read + Seek>(
+    r: &mut R,
+    len: u64,
+    trex: &BTreeMap<u32, (u32, u32)>,
+    ctx: &mut Ctx,
+) -> FragScan {
+    let mut scan = FragScan::default();
+    let mut pos = 0u64;
+    let mut count = 0usize;
+    while pos < len && count < MAX_TOP_LEVEL_BOXES {
+        count += 1;
+        let head = read_at(r, pos, 16);
+        if head.len() < 8 {
+            break;
+        }
+        let (Some(size32), Some(kind)) = (u32_at(&head, 0), fourcc_at(&head, 4)) else {
+            break;
+        };
+        let (size, header) = match size32 {
+            0 => (len - pos, 8u64),
+            1 => match u64_at(&head, 8) {
+                Some(large) => (large, 16u64),
+                None => break,
+            },
+            s => (u64::from(s), 8u64),
+        };
+        if size < header {
+            break;
+        }
+        // `size >= 8` and `pos < len`, so `end > pos` and the loop always advances.
+        let end = pos.saturating_add(size).min(len);
+        if &kind == b"moof" {
+            let payload_start = pos + header;
+            let payload_len = end.saturating_sub(payload_start);
+            if payload_len > MAX_MOOF_BYTES {
+                ctx.note(format!(
+                    "moof at offset {pos} is {payload_len} bytes; its fragment timing was skipped"
+                ));
+            } else {
+                let payload = read_at(r, payload_start, payload_len);
+                scan.fragments += 1;
+                parse_moof(&payload, pos, len, trex, &mut scan, ctx);
+            }
+        }
+        pos = end;
+    }
+    scan
+}
+
+fn parse_moof(
+    d: &[u8],
+    moof_start: u64,
+    len: u64,
+    trex: &BTreeMap<u32, (u32, u32)>,
+    scan: &mut FragScan,
+    ctx: &mut Ctx,
+) {
+    // End of the previous traf's sample data: the implicit data origin of the next traf.
+    let mut prev_end: Option<u64> = None;
+    for traf in Boxes::new(d)
+        .filter(|b| &b.kind == b"traf")
+        .take(MAX_TRACKS)
+    {
+        let Some(hdr) = find(traf.payload, b"tfhd").and_then(parse_tfhd) else {
+            ctx.note(format!(
+                "fragment at offset {moof_start} has a traf without a valid tfhd"
+            ));
+            continue;
+        };
+        let origin = hdr.base_offset.unwrap_or(match prev_end {
+            Some(end) if !hdr.default_base_is_moof => end,
+            _ => moof_start,
+        });
+        let (trex_duration, trex_size) = trex.get(&hdr.track_id).copied().unwrap_or((0, 0));
+        let track = scan.tracks.entry(hdr.track_id).or_default();
+
+        if let Some(t) = find(traf.payload, b"tfdt").and_then(parse_tfdt) {
+            if let Some(prev) = track.cursor {
+                if t > prev && track.discontinuities.len() < MAX_GAPS {
+                    track.discontinuities.push((prev, t));
+                }
+            }
+            track.cursor = Some(t);
+        }
+
+        let mut data_pos = origin;
+        for trun in Boxes::new(traf.payload).filter(|b| &b.kind == b"trun") {
+            if track.samples >= MAX_TABLE_ENTRIES as u64 {
+                break;
+            }
+            let p = trun.payload;
+            let (Some(raw_flags), Some(n)) = (u32_at(p, 0), u32_at(p, 4)) else {
+                continue;
+            };
+            let flags = raw_flags & 0x00FF_FFFF;
+            let mut o = 8usize;
+            if flags & TRUN_DATA_OFFSET != 0 {
+                let Some(rel) = u32_at(p, o) else {
+                    break;
+                };
+                o += 4;
+                // The offset is a signed 32-bit value relative to the traf's origin.
+                let start = i64::try_from(origin)
+                    .ok()
+                    .and_then(|b| b.checked_add(i64::from(rel as i32)))
+                    .and_then(|v| u64::try_from(v).ok());
+                match start {
+                    Some(s) => data_pos = s,
+                    None => {
+                        ctx.corrupt(format!(
+                            "fragment data offset for track {} is outside the file",
+                            hdr.track_id
+                        ));
+                        break;
+                    }
+                }
+            }
+            if flags & TRUN_FIRST_SAMPLE_FLAGS != 0 {
+                o += 4;
+            }
+            let per_sample = 4 * [TRUN_DURATION, TRUN_SIZE, TRUN_FLAGS, TRUN_CTS_OFFSET]
+                .iter()
+                .filter(|f| flags & **f != 0)
+                .count();
+            let fits = match (n as usize).checked_mul(per_sample) {
+                Some(need) => need <= p.len().saturating_sub(o),
+                None => false,
+            };
+            if per_sample > 0 && !fits {
+                ctx.note(format!(
+                    "trun for track {} declares more samples than its box holds",
+                    hdr.track_id
+                ));
+                continue;
+            }
+
+            for i in 0..n as usize {
+                if track.samples >= MAX_TABLE_ENTRIES as u64 {
+                    break;
+                }
+                let mut q = o + i * per_sample;
+                let dur = if flags & TRUN_DURATION != 0 {
+                    q += 4;
+                    u32_at(p, q - 4).unwrap_or(0)
+                } else {
+                    hdr.default_duration.unwrap_or(trex_duration)
+                };
+                let size = if flags & TRUN_SIZE != 0 {
+                    u32_at(p, q).unwrap_or(0)
+                } else {
+                    hdr.default_size.unwrap_or(trex_size)
+                };
+                track.push_sample(dur, size);
+                data_pos = data_pos.saturating_add(u64::from(size));
+            }
+        }
+
+        if data_pos > len {
+            ctx.corrupt(format!(
+                "fragment sample data for track {} extends beyond the end of the file",
+                hdr.track_id
+            ));
+        }
+        prev_end = Some(data_pos);
     }
 }
 
@@ -1289,6 +1602,14 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
         ));
     }
 
+    // Pass 1b: fragments. Only headers are read; `mdat` payloads are never touched.
+    let fragments = if has_mvex || top.has_moof {
+        let trex = trex_defaults(moov);
+        scan_fragments(source, len, &trex, &mut ctx)
+    } else {
+        FragScan::default()
+    };
+
     // Pass 2: build streams.
     let mut out = ProbedContainer::new(FORMAT);
     let mut longest_ms: Option<u64> = None;
@@ -1302,6 +1623,10 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
             timecode = true;
         }
         let class = classify_iso(*handler, fourcc);
+        let frag = parts
+            .tkhd
+            .and_then(parse_tkhd)
+            .and_then(|id| fragments.tracks.get(&id));
         let built = build_track(
             source,
             len,
@@ -1310,6 +1635,7 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
             &class,
             fourcc,
             entry.map_or(&[], |(_, p)| p),
+            frag,
             &mut ctx,
         );
         longest_ms = longest_ms.max(built.duration_ms);
@@ -1334,6 +1660,8 @@ pub fn probe<R: Read + Seek>(source: &mut R, len: u64) -> Result<ProbedContainer
     out.malformed_metadata = std::mem::take(&mut ctx.notes);
     if fragmented {
         out.diagnostics.insert("fragmented".into(), true.into());
+        out.diagnostics
+            .insert("fragments".into(), fragments.fragments.into());
     }
     if let Some(b) = top.brands {
         out.diagnostics.insert("brands".into(), b);
@@ -1773,6 +2101,128 @@ mod tests {
         let c = run(mp4(&[t], &[bx(b"mvex", &[])])).unwrap();
         assert_eq!(c.validity, ContainerValidity::Ok);
         assert_eq!(c.diagnostics["fragmented"], true);
+    }
+
+    /// A fragmented AV1 track with an empty `stbl`, `trex` defaults of `delta`
+    /// ticks and `size` bytes per sample at a 1000 ticks/s timescale. Each entry in
+    /// `fragments` is `(baseMediaDecodeTime, sample_count)` for one moof + mdat pair.
+    fn fragment_file(delta: u32, size: u32, fragments: &[(u64, u32)]) -> Vec<u8> {
+        let ftyp = bx(b"ftyp", b"iso6\0\0\0\0iso6dash");
+        let tkhd = full(
+            b"tkhd",
+            0,
+            &cat(&[be32(0).to_vec(), be32(0).to_vec(), be32(1).to_vec(), vec![0u8; 68]]),
+        );
+        let mdhd = full(
+            b"mdhd",
+            0,
+            &cat(&[
+                be32(0).to_vec(),
+                be32(0).to_vec(),
+                be32(1000).to_vec(),
+                be32(0).to_vec(),
+                vec![0x15, 0xC7, 0, 0],
+            ]),
+        );
+        let mut hd = vec![0u8; 4];
+        hd.extend(b"vide");
+        hd.extend([0u8; 12]);
+        hd.extend(b"Handler\0");
+        let stsd = full(b"stsd", 0, &cat(&[be32(1).to_vec(), visual(b"av01", 64, 64, &[])]));
+        let stbl = bx(
+            b"stbl",
+            &cat(&[
+                stsd,
+                full(b"stts", 0, &be32(0)),
+                full(b"stsc", 0, &be32(0)),
+                full(b"stsz", 0, &cat(&[be32(0).to_vec(), be32(0).to_vec()])),
+                full(b"stco", 0, &be32(0)),
+            ]),
+        );
+        let mdia = bx(b"mdia", &cat(&[mdhd, full(b"hdlr", 0, &hd), bx(b"minf", &stbl)]));
+        let trak = bx(b"trak", &cat(&[tkhd, mdia]));
+        let trex = full(
+            b"trex",
+            0,
+            &cat(&[
+                be32(1).to_vec(),
+                be32(1).to_vec(),
+                be32(delta).to_vec(),
+                be32(size).to_vec(),
+                be32(0).to_vec(),
+            ]),
+        );
+        let mvhd = full(
+            b"mvhd",
+            0,
+            &cat(&[
+                be32(0).to_vec(),
+                be32(0).to_vec(),
+                be32(1000).to_vec(),
+                be32(0).to_vec(),
+                vec![0u8; 80],
+            ]),
+        );
+        let moov = bx(b"moov", &cat(&[mvhd, trak, bx(b"mvex", &trex)]));
+        let mut out = cat(&[ftyp, moov]);
+        for &(tfdt, samples) in fragments {
+            // tfhd: default-base-is-moof, track 1. trun: data-offset + sample-size.
+            let tfhd = bx(b"tfhd", &[0, 2, 0, 0, 0, 0, 0, 1]);
+            let tfdt_box = full(b"tfdt", 1, &tfdt.to_be_bytes());
+            let moof_with = |offset: u32| {
+                let mut p = vec![0, 0, 2, 1];
+                p.extend(be32(samples));
+                p.extend(be32(offset));
+                for _ in 0..samples {
+                    p.extend(be32(size));
+                }
+                let traf = bx(b"traf", &cat(&[tfhd.clone(), tfdt_box.clone(), bx(b"trun", &p)]));
+                bx(b"moof", &traf)
+            };
+            // The data offset is measured from the moof start, so it depends on the moof size.
+            let moof_len = moof_with(0).len() as u32;
+            out.extend(moof_with(moof_len + 8));
+            out.extend(bx(b"mdat", &vec![0u8; samples as usize * size as usize]));
+        }
+        out
+    }
+
+    #[test]
+    fn fragments_supply_timing_bitrate_and_duration() {
+        // 20 frames of 10 ticks at 1000 ticks/s, 500 bytes each: 200 ms per 20 frames.
+        let bytes = fragment_file(100, 500, &[(0, 10), (1000, 10)]);
+        let c = run(bytes).unwrap();
+        assert_eq!(c.validity, ContainerValidity::Ok, "{:?}", c.malformed_metadata);
+        assert_eq!(c.diagnostics["fragmented"], true);
+        assert_eq!(c.diagnostics["fragments"], 2);
+        let s = &c.streams[0].stream;
+        assert!(s.frame_rate.is_some());
+        // 20 * 500 bytes * 8 bits over 2000 ticks at 1000 ticks/s.
+        assert_eq!(s.bitrate, Some(40_000));
+        assert_eq!(c.duration_ms, Some(2000));
+        assert_eq!(c.timestamps_contiguous, Some(true));
+    }
+
+    #[test]
+    fn fragment_timeline_jump_is_reported_as_gap() {
+        // The second fragment starts at 3000 ticks, but the first ends at 1000.
+        let bytes = fragment_file(100, 500, &[(0, 10), (3000, 10)]);
+        let c = run(bytes).unwrap();
+        assert_eq!(c.validity, ContainerValidity::Ok);
+        assert_eq!(c.timestamps_contiguous, Some(false));
+        assert_eq!(c.timestamp_gaps.len(), 1);
+        assert_eq!(c.timestamp_gaps[0].start_ms, 1000);
+        assert_eq!(c.timestamp_gaps[0].end_ms, 3000);
+    }
+
+    #[test]
+    fn truncated_fragment_data_is_corrupt_and_never_panics() {
+        let bytes = fragment_file(100, 500, &[(0, 10), (1000, 10)]);
+        let c = run(bytes[..bytes.len() - 100].to_vec()).unwrap();
+        assert!(matches!(c.validity, ContainerValidity::Corrupt(_)), "{:?}", c.validity);
+        for n in 0..bytes.len() {
+            let _ = run(bytes[..n].to_vec());
+        }
     }
 
     #[test]
